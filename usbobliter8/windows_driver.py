@@ -53,6 +53,32 @@ class DriverInfo:
         return self.service.lower() == "libusbk"
 
 
+RECOVERY_PRODUCT_IDS = ("1280", "1281", "1282", "1283")
+
+
+def preferred_driver(
+    drivers: list[DriverInfo],
+    *,
+    recovery_waiting: bool = False,
+) -> DriverInfo | None:
+    """Pick the DFU/Recovery driver row that should drive UI status."""
+    if not drivers:
+        return None
+    if recovery_waiting:
+        for pid in RECOVERY_PRODUCT_IDS:
+            match = next((item for item in drivers if item.product_id == pid), None)
+            if match is not None:
+                return match
+    dfu = next((item for item in drivers if item.product_id == "1227"), None)
+    if dfu is not None:
+        return dfu
+    for pid in RECOVERY_PRODUCT_IDS:
+        match = next((item for item in drivers if item.product_id == pid), None)
+        if match is not None:
+            return match
+    return drivers[0]
+
+
 @dataclass(frozen=True)
 class ConflictProcess:
     image: str

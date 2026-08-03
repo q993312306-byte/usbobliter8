@@ -165,6 +165,7 @@ def test_upload_aborts_retry_when_amd_still_blocking():
     payload_path.read_bytes.return_value = payload
 
     with (
+        patch.object(core.sys, "platform", "win32"),
         patch.object(
             core,
             "_validated_pwned_device",

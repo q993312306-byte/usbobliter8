@@ -8,3 +8,5 @@ release/
 *.log
 tools/*.exe
 tools/ZADIG-LICENSE.txt
+tools/WDI-SIMPLE-LICENSE.txt
+tools/zadig.ini

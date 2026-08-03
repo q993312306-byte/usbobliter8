@@ -753,12 +753,28 @@ def wait_for_recovery_and_erase(
 def run_self_test() -> dict:
     payloads = {codename: ibec_path_for(codename).is_file() for _, codename in DEVICES.values()}
     backend_ok = libusb_backend() is not None
+    tools: dict[str, bool] = {}
+    if sys.platform == "win32":
+        try:
+            from .driver_installer import wdi_simple_available, zadig_path
+
+            tools["zadig"] = zadig_path() is not None
+            tools["wdi_simple"] = wdi_simple_available()
+        except Exception:
+            tools["zadig"] = False
+            tools["wdi_simple"] = False
+    ok = backend_ok and all(payloads.values())
+    # Frozen release packages must ship driver helpers; source checkouts may not.
+    if getattr(sys, "frozen", False) and tools:
+        ok = ok and all(tools.values())
     return {
-        "ok": backend_ok and all(payloads.values()),
+        "ok": ok,
         "python": sys.version.split()[0],
         "platform": sys.platform,
         "libusb_backend": backend_ok,
         "payloads": payloads,
+        "tools": tools,
+        "frozen": bool(getattr(sys, "frozen", False)),
         "app_root": str(APP_ROOT),
     }
 

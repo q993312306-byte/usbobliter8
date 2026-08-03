@@ -11,7 +11,7 @@ import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
+from .confirm import ERASE_CONFIRM_TEXT, erase_confirmation_valid
 from .core import (
     DeviceSnapshot,
     EraseError,
@@ -42,10 +43,12 @@ from .core import (
 )
 from .windows_driver import (
     APPLE_MD_LABEL,
+    RECOVERY_PRODUCT_IDS,
     DriverInfo,
     apple_md_service_blocking,
     conflicting_usb_processes,
     inspect_apple_usb_drivers,
+    preferred_driver,
     restore_apple_mobile_device_service,
     terminate_conflicting_usb_processes,
 )
@@ -190,7 +193,14 @@ class ConfirmEraseDialog(QDialog):
         self.owner_check = QCheckBox("我确认这是本人所有或已获得所有者明确授权的设备，并已完成备份")
         root.addWidget(self.owner_check)
 
-        hint = QLabel("勾选上方确认框后，点击“永久擦除”即可开始。")
+        prompt = QLabel(f"请输入大写 {ERASE_CONFIRM_TEXT} 以确认永久擦除：")
+        root.addWidget(prompt)
+        self.confirm_edit = QLineEdit()
+        self.confirm_edit.setPlaceholderText(ERASE_CONFIRM_TEXT)
+        self.confirm_edit.setClearButtonEnabled(True)
+        root.addWidget(self.confirm_edit)
+
+        hint = QLabel("必须同时勾选所有权确认并正确输入确认词，才能开始擦除。")
         hint.setStyleSheet(f"color:{MUTED};")
         root.addWidget(hint)
 
@@ -203,9 +213,12 @@ class ConfirmEraseDialog(QDialog):
         root.addWidget(buttons)
 
         self.owner_check.toggled.connect(self._validate)
+        self.confirm_edit.textChanged.connect(self._validate)
 
     def _validate(self):
-        self.erase_button.setEnabled(self.owner_check.isChecked())
+        self.erase_button.setEnabled(
+            erase_confirmation_valid(self.owner_check.isChecked(), self.confirm_edit.text())
+        )
 
 
 class MainWindow(QMainWindow):
@@ -432,7 +445,8 @@ class MainWindow(QMainWindow):
                 "未发现已连接的 Apple DFU/恢复模式设备。推荐驱动：libusbK。"
             )
             return
-        driver = self.drivers[0]
+        driver = preferred_driver(self.drivers, recovery_waiting=self._recovery_waiting)
+        assert driver is not None
         pid_label = f"PID {driver.product_id}" if driver.product_id else "Apple USB"
         if driver.recommended:
             self._set_badge(self.driver_badge, "libusbK 正常", GREEN)
@@ -440,7 +454,7 @@ class MainWindow(QMainWindow):
                 f"{pid_label} · {driver.name} · 服务：{driver.service}"
             )
         elif driver.libusb_compatible:
-            self._set_badge(self.driver_badge, f"需换 libusbK", AMBER)
+            self._set_badge(self.driver_badge, "需换 libusbK", AMBER)
             self.driver_detail.setText(
                 f"{pid_label} 当前是 {driver.service}。"
                 "本机上 WinUSB 无法打开设备，请用 Zadig 换成 libusbK。"
@@ -457,41 +471,65 @@ class MainWindow(QMainWindow):
         self._detector.refresh()
 
     def _run_background(self, work, done):
-        """Run work() in a thread, then call done(result) on the GUI thread."""
+        """Run work() in a thread, then call done(...) on the GUI thread."""
         result_holder: list = []
 
         def _target():
             try:
-                result_holder.append(work())
+                result_holder.append(("ok", work()))
             except Exception as exc:
-                result_holder.append((False, str(exc)))
+                result_holder.append(("err", (False, str(exc))))
+
+        thread = threading.Thread(target=_target, name="driver-fix", daemon=True)
 
         def _poll():
             if thread.is_alive():
-                threading.Timer(0.1, _poll).start()
+                QTimer.singleShot(100, _poll)
                 return
-            result = result_holder[0] if result_holder else (False, "未知错误")
-            done(*result)
+            kind, payload = result_holder[0] if result_holder else ("err", (False, "未知错误"))
+            if kind == "ok":
+                done(*payload)
+            else:
+                done(*payload)
 
-        thread = threading.Thread(target=_target, name="driver-fix", daemon=True)
         thread.start()
-        _poll()
+        QTimer.singleShot(100, _poll)
+
+    def _driver_needing_fix(self) -> DriverInfo | None:
+        """Return the DFU/Recovery device that should get a one-click libusbK install."""
+        candidates: list[DriverInfo] = []
+        if self._recovery_waiting:
+            candidates.extend(
+                d for d in self.drivers if d.product_id in RECOVERY_PRODUCT_IDS
+            )
+        candidates.extend(d for d in self.drivers if d.product_id == "1227")
+        candidates.extend(
+            d for d in self.drivers if d.product_id in RECOVERY_PRODUCT_IDS
+        )
+        seen: set[str] = set()
+        for driver in candidates:
+            key = driver.instance_id or f"{driver.product_id}:{driver.name}"
+            if key in seen:
+                continue
+            seen.add(key)
+            if not driver.recommended:
+                return driver
+        return None
 
     def _show_driver_help(self):
-        dfu_driver = next(
-            (d for d in self.drivers if d.product_id == "1227"),
-            None,
-        )
-        needs_fix = dfu_driver is not None and not dfu_driver.recommended
+        target = self._driver_needing_fix()
+        needs_fix = target is not None
 
         box = QMessageBox(self)
         box.setWindowTitle("Windows 11 驱动帮助")
         box.setIcon(QMessageBox.Icon.Information)
         if needs_fix:
-            box.setText("检测到 DFU 设备未使用 libusbK 驱动")
+            mode = "恢复模式" if target.product_id in RECOVERY_PRODUCT_IDS else "DFU"
+            box.setText(f"检测到 Apple {mode} 设备未使用 libusbK 驱动")
             box.setInformativeText(
-                f"当前驱动：{dfu_driver.service or '未知'}\n"
-                f"设备：{dfu_driver.name}\n\n"
+                f"当前驱动：{target.service or '未知'}\n"
+                f"设备：{target.name}\n"
+                f"PID：{target.product_id}\n\n"
                 "点击“一键修复”将以管理员权限安装 libusbK（会弹出 UAC）。\n"
                 "若自动安装失败，可改用“打开 Zadig”手动替换驱动。"
             )
@@ -500,7 +538,7 @@ class MainWindow(QMainWindow):
             box.addButton(QMessageBox.StandardButton.Close)
             box.exec()
             if box.clickedButton() is fix_button:
-                self._fix_driver(dfu_driver)
+                self._fix_driver(target)
             elif box.clickedButton() is zadig_button:
                 self._launch_driver_installer()
         else:
@@ -527,17 +565,23 @@ class MainWindow(QMainWindow):
                 self._launch_driver_installer()
 
     def _fix_driver(self, driver: DriverInfo):
-        self._append_log("正在准备一键修复 libusbK 驱动…")
+        self._append_log(
+            f"正在准备一键修复 libusbK 驱动（PID {driver.product_id or '未知'}）…"
+        )
         self.driver_button.setEnabled(False)
         self.refresh_button.setEnabled(False)
 
         def _work():
-            from .driver_installer import install_libusbk_driver
+            from .driver_installer import install_libusbk_driver, product_label_for_pid
 
+            try:
+                pid = int(driver.product_id or "1227", 16)
+            except ValueError:
+                pid = 0x1227
             ok, msg = install_libusbk_driver(
                 0x05AC,
-                0x1227,
-                "Apple DFU",
+                pid,
+                product_label_for_pid(pid),
             )
             return ok, msg
 
@@ -549,7 +593,9 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(
                     self,
                     "驱动修复完成",
-                    "libusbK 驱动已安装。请拔下设备重新连接，然后点击“重新检测”。",
+                    "libusbK 驱动已安装。请拔下设备重新连接，然后点击“重新检测”。"
+                    if driver.product_id == "1227"
+                    else "libusbK 驱动已安装。若正在等待恢复模式，程序会自动继续；否则请点击“重新检测”。",
                 )
                 self._refresh()
                 return
@@ -558,8 +604,8 @@ class MainWindow(QMainWindow):
             box.setIcon(QMessageBox.Icon.Warning)
             box.setText(msg)
             box.setInformativeText(
-                "可以改用官方 Zadig 手动安装：\n"
-                "Options → List All Devices → 选择 Apple DFU → 右侧选 libusbK → Replace Driver。"
+                "可以改用官方签名的 Zadig 手动安装：\n"
+                "Options → List All Devices → 选择 Apple DFU 或 Recovery → 右侧选 libusbK → Replace Driver。"
             )
             open_zadig = box.addButton("打开 Zadig", QMessageBox.ButtonRole.AcceptRole)
             box.addButton(QMessageBox.StandardButton.Close)
@@ -734,6 +780,14 @@ class MainWindow(QMainWindow):
                 self._amd_previous_start_type = None
                 return
         self._append_log(f"恢复 Apple Mobile Device Service 启动类型失败：{message}")
+        QMessageBox.warning(
+            self,
+            "需要手动恢复 Apple 服务",
+            "擦除流程已结束，但未能把 Apple Mobile Device Service 的启动类型恢复为原来的设置。\n\n"
+            f"详情：{message}\n\n"
+            "请以管理员打开“服务”，找到 Apple Mobile Device Service，"
+            f"将其启动类型改回 {previous}，并按需手动启动。",
+        )
 
     def _start_erase(self):
         self._busy = True
@@ -875,7 +929,7 @@ def run_app() -> int:
     if sys.platform == "win32":
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                "UsbObliter8.Windows11.1.2.7"
+                f"UsbObliter8.Windows11.{__version__}"
             )
         except Exception:
             pass

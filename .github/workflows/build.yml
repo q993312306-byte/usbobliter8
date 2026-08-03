@@ -22,9 +22,37 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
 
-      - name: Build and test portable package
+      - name: Build, test, and self-check portable package
         shell: pwsh
         run: .\scripts\build_windows.ps1 -SkipInstaller
+
+      - name: Verify package contents
+        shell: pwsh
+        run: |
+          $root = "dist\UsbObliter8"
+          $required = @(
+            "$root\UsbObliter8.exe",
+            "$root\tools\zadig-2.9.exe",
+            "$root\tools\wdi-simple.exe",
+            "$root\tools\ZADIG-LICENSE.txt",
+            "$root\tools\WDI-SIMPLE-LICENSE.txt",
+            "$root\LICENSE",
+            "$root\THIRD_PARTY_NOTICES.md",
+            "$root\CHANGELOG.md"
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path -LiteralPath $path)) {
+              throw "Missing required package file: $path"
+            }
+          }
+          $selfTest = & "$root\UsbObliter8.exe" --self-test | Out-String
+          Write-Host $selfTest
+          if ($LASTEXITCODE -ne 0) {
+            throw "self-test failed"
+          }
+          if ($selfTest -notmatch '"ok":\s*true') {
+            throw "self-test JSON did not report ok=true"
+          }
 
       - name: Upload Windows package
         uses: actions/upload-artifact@v6

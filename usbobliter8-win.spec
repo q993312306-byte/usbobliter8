@@ -8,7 +8,9 @@ a = Analysis(
         ("boot", "boot"),
         ("LICENSE", "."),
         ("THIRD_PARTY_NOTICES.md", "."),
+        ("CHANGELOG.md", "."),
         ("tools/wdi-simple.exe", "tools"),
+        ("tools/WDI-SIMPLE-LICENSE.txt", "tools"),
     ],
     hiddenimports=[
         "usb.backend.libusb1",
@@ -32,7 +34,8 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    # UPX increases antivirus false positives for unsigned community builds.
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -48,7 +51,7 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name="UsbObliter8",
 )

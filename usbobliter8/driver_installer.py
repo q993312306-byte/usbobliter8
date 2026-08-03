@@ -13,6 +13,36 @@ logger = logging.getLogger(__name__)
 
 WDI_DRIVER_TYPE_LIBUSBK = 2
 
+PRODUCT_LABELS = {
+    0x1227: "Apple DFU",
+    0x1280: "Apple Recovery",
+    0x1281: "Apple Recovery",
+    0x1282: "Apple Recovery",
+    0x1283: "Apple Recovery",
+}
+
+
+def product_label_for_pid(pid: int) -> str:
+    return PRODUCT_LABELS.get(pid, f"Apple USB 0x{pid:04X}")
+
+
+def build_wdi_simple_parameters(
+    vid: int,
+    pid: int,
+    device_name: str,
+    *,
+    timeout: float = 180.0,
+) -> str:
+    """Build the elevated wdi-simple command-line parameters."""
+    return (
+        f'--name "{device_name}" '
+        f"--vid 0x{vid:04X} "
+        f"--pid 0x{pid:04X} "
+        f"--type {WDI_DRIVER_TYPE_LIBUSBK} "
+        f"--timeout {int(timeout * 1000)}"
+    )
+
+
 # libwdi error codes (negative) commonly returned as unsigned Win32 exit codes.
 _WDI_ERRORS = {
     -1: "输入/输出错误",
@@ -170,12 +200,8 @@ def install_libusbk_driver(
     if exe is None:
         return False, "程序包中未找到 wdi-simple.exe，请重新下载完整程序包。"
 
-    parameters = (
-        f'--name "{device_name}" '
-        f"--vid 0x{vid:04X} "
-        f"--pid 0x{pid:04X} "
-        f"--type {WDI_DRIVER_TYPE_LIBUSBK} "
-        f"--timeout {int(timeout * 1000)}"
+    parameters = build_wdi_simple_parameters(
+        vid, pid, device_name or product_label_for_pid(pid), timeout=timeout
     )
     logger.info("Running elevated driver installer: %s %s", exe, parameters)
 
@@ -207,4 +233,4 @@ def launch_zadig_elevated() -> tuple[bool, str]:
         if result == 1223:
             return False, "用户取消了 UAC 提权。"
         return False, f"启动 Zadig 失败（ShellExecute {result}）。"
-    return True, "已启动 Zadig。请选择 Apple DFU 设备并安装 libusbK。"
+    return True, "已启动 Zadig。请选择 Apple DFU 或 Recovery 设备并安装 libusbK。"
