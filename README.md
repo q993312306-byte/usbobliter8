@@ -78,7 +78,15 @@ python -m venv .venv
 
 ### 代码签名说明
 
-社区默认构建**不包含** Authenticode 签名。公开发布给最终用户时，强烈建议维护者使用自己的代码签名证书对 `UsbObliter8.exe`（以及安装包）签名，以降低 Windows SmartScreen 拦截概率。Zadig 本身已由上游 EV 签名；`wdi-simple` 上游未签名，用户可仅使用 Zadig。
+仓库已接入免费开源签名流程（SignPath Foundation）和可选 PFX 签名。详见 [`docs/CODE_SIGNING.md`](docs/CODE_SIGNING.md)。
+
+你需要完成的一次性步骤：
+
+1. 在 <https://signpath.io/product/open-source> 申请免费 OSS 签名
+2. 批准后把 `SIGNPATH_API_TOKEN`、`SIGNPATH_ORG_ID` 写入 GitHub Actions Secrets
+3. 之后 CI 会自动签名 `UsbObliter8.exe` 再打包
+
+在 Secrets 就绪之前，公开构建仍可能未签名，Windows SmartScreen 可能提示未知发布者。Zadig 本身已由上游 EV 签名；`wdi-simple` 上游未签名，用户可仅使用 Zadig。
 
 ## 隐私与日志
 

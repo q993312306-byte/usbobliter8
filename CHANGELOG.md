@@ -11,6 +11,7 @@
 - 后台驱动修复回调改到 Qt 主线程，避免跨线程更新 UI
 - `--self-test` 在冻结包中校验 Zadig / wdi-simple；CI 增加产物内容检查
 - 统一版本号到 `1.2.8`；补充第三方与载荷来源说明
+- 接入 Authenticode 签名流水线：SignPath Foundation（免费 OSS）+ 可选 PFX；见 `docs/CODE_SIGNING.md`
 
 ## 1.2.7
 

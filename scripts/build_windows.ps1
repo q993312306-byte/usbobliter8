@@ -2,13 +2,14 @@
 param(
     [switch]$SkipInstall,
     [switch]$SkipInstaller,
-    [switch]$SkipSelfTest
+    [switch]$SkipSelfTest,
+    [switch]$SkipPackage,
+    [switch]$AllowSelfSigned
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $venvPython = Join-Path $repoRoot '.venv\Scripts\python.exe'
-$releaseDir = Join-Path $repoRoot 'release'
 $distDir = Join-Path $repoRoot 'dist\UsbObliter8'
 $version = '1.2.8'
 
@@ -32,6 +33,7 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination $distDir -
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $distDir -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'THIRD_PARTY_NOTICES.md') -Destination $distDir -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'CHANGELOG.md') -Destination $distDir -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\CODE_SIGNING.md') -Destination $distDir -Force -ErrorAction SilentlyContinue
 
 $toolsDir = Join-Path $distDir 'tools'
 if (-not (Test-Path -LiteralPath $toolsDir)) {
@@ -83,31 +85,25 @@ if (-not $SkipSelfTest) {
     }
 }
 
-if (-not (Test-Path -LiteralPath $releaseDir)) {
-    New-Item -ItemType Directory -Path $releaseDir | Out-Null
+$exePath = Join-Path $distDir 'UsbObliter8.exe'
+if ($env:USBOBLITER8_SIGN_PFX) {
+    Write-Host 'Authenticode signing UsbObliter8.exe via PFX...'
+    $signArgs = @{ Path = @($exePath) }
+    if ($AllowSelfSigned -or $env:USBOBLITER8_ALLOW_SELF_SIGNED -eq '1') {
+        $signArgs.AllowSelfSigned = $true
+    }
+    & (Join-Path $PSScriptRoot 'sign_windows.ps1') @signArgs
+} else {
+    Write-Host 'Skipping PFX signing (USBOBLITER8_SIGN_PFX not set). See docs/CODE_SIGNING.md'
 }
 
-$portableZip = Join-Path $releaseDir "UsbObliter8-$version-Windows-x64-Portable.zip"
-if (Test-Path -LiteralPath $portableZip) {
-    Remove-Item -LiteralPath $portableZip -Force
-}
-Compress-Archive -Path (Join-Path $distDir '*') -DestinationPath $portableZip -CompressionLevel Optimal -Force
-
-$isccCandidates = @(
-    (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-    (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
-)
-$iscc = $isccCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-if (-not $SkipInstaller -and $iscc) {
-    & $iscc (Join-Path $repoRoot 'packaging\installer.iss')
-} elseif (-not $SkipInstaller) {
-    Write-Warning 'Inno Setup 6 was not found; portable ZIP was created, installer was skipped.'
+if ($SkipPackage) {
+    Write-Host "Build finished without packaging (-SkipPackage). Dist: $distDir"
+    return
 }
 
-$artifacts = Get-ChildItem -LiteralPath $releaseDir -File | Where-Object Name -ne 'SHA256SUMS.txt'
-$hashLines = foreach ($artifact in $artifacts) {
-    $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $artifact.FullName
-    "$($hash.Hash)  $($artifact.Name)"
+$packageArgs = @{ Version = $version }
+if ($SkipInstaller) {
+    $packageArgs.SkipInstaller = $true
 }
-$hashLines | Set-Content -LiteralPath (Join-Path $releaseDir 'SHA256SUMS.txt') -Encoding ascii
-$artifacts | Select-Object Name, Length, LastWriteTime
+& (Join-Path $PSScriptRoot 'package_windows.ps1') @packageArgs

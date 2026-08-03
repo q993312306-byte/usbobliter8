@@ -13,6 +13,7 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
 
@@ -22,9 +23,67 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
 
-      - name: Build, test, and self-check portable package
+      - name: Import optional PFX certificate
+        if: ${{ secrets.USBOBLITER8_SIGN_PFX != '' }}
         shell: pwsh
-        run: .\scripts\build_windows.ps1 -SkipInstaller
+        env:
+          PFX_B64: ${{ secrets.USBOBLITER8_SIGN_PFX }}
+          PFX_PASSWORD: ${{ secrets.USBOBLITER8_SIGN_PASSWORD }}
+        run: |
+          $bytes = [Convert]::FromBase64String($env:PFX_B64)
+          $pfx = Join-Path $env:RUNNER_TEMP 'usbobliter8-codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, $bytes)
+          "USBOBLITER8_SIGN_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ($env:PFX_PASSWORD) {
+            "USBOBLITER8_SIGN_PASSWORD=$env:PFX_PASSWORD" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+      - name: Build and test (defer zip until after optional SignPath)
+        shell: pwsh
+        run: .\scripts\build_windows.ps1 -SkipInstaller -SkipPackage
+
+      - name: Upload unsigned EXE for SignPath
+        id: upload-unsigned-exe
+        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORG_ID != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: UsbObliter8-unsigned-exe
+          path: dist/UsbObliter8/UsbObliter8.exe
+          archive: false
+          if-no-files-found: error
+
+      - name: Sign EXE with SignPath Foundation
+        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORG_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'usbobliter8' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'usbobliter8-exe' }}
+          github-artifact-id: ${{ steps.upload-unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-exe
+
+      - name: Replace EXE with SignPath-signed binary
+        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORG_ID != '' }}
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Path signed-exe -Filter UsbObliter8.exe -Recurse | Select-Object -First 1
+          if (-not $signed) {
+            throw 'SignPath completed but UsbObliter8.exe was not found in signed-exe/'
+          }
+          Copy-Item -LiteralPath $signed.FullName -Destination 'dist\UsbObliter8\UsbObliter8.exe' -Force
+          $sig = Get-AuthenticodeSignature -LiteralPath 'dist\UsbObliter8\UsbObliter8.exe'
+          Write-Host "Authenticode status: $($sig.Status)"
+          Write-Host "Signer: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            throw "Signed EXE is not Valid: $($sig.Status) $($sig.StatusMessage)"
+          }
+
+      - name: Package portable ZIP and checksums
+        shell: pwsh
+        run: .\scripts\package_windows.ps1 -SkipInstaller -Version 1.2.8
 
       - name: Verify package contents
         shell: pwsh
@@ -55,7 +114,7 @@ jobs:
           }
 
       - name: Upload Windows package
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: UsbObliter8-Windows-x64
           path: |

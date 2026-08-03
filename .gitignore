@@ -5,6 +5,9 @@ __pycache__/
 build/
 dist/
 release/
+certs/
+*.pfx
+*.p12
 *.log
 tools/*.exe
 tools/ZADIG-LICENSE.txt
