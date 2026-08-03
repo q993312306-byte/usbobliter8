@@ -41,9 +41,12 @@ from .core import (
     wait_for_recovery_and_erase,
 )
 from .windows_driver import (
+    APPLE_MD_LABEL,
     DriverInfo,
+    apple_md_service_blocking,
     conflicting_usb_processes,
     inspect_apple_usb_drivers,
+    restore_apple_mobile_device_service,
     terminate_conflicting_usb_processes,
 )
 
@@ -213,6 +216,7 @@ class MainWindow(QMainWindow):
         self.drivers: list[DriverInfo] = []
         self._busy = False
         self._recovery_waiting = False
+        self._amd_previous_start_type: str | None = None
         self._build_ui()
         self._detector = Detector()
         self._detector.detected.connect(self._on_detected)
@@ -611,8 +615,8 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Icon.Warning)
         box.setText(f"检测到以下程序可能占用 iPhone USB：\n\n{names}")
         box.setInformativeText(
-            "可以让本程序尝试强制退出它们，然后再继续擦除。"
-            "若退出失败，请手动关闭后重试。"
+            "可以让本程序先停止 Apple Mobile Device 服务并强制退出占用进程，然后再继续擦除。"
+            "若服务拒绝停止，可选择以管理员权限重试。"
         )
         kill_button = box.addButton("一键退出并继续", QMessageBox.ButtonRole.AcceptRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
@@ -621,22 +625,64 @@ class MainWindow(QMainWindow):
             self._append_log("用户取消了冲突进程清理。")
             return False
 
-        self._append_log("正在强制退出占用 USB 的程序…")
-        closed, failed = terminate_conflicting_usb_processes()
-        if closed:
-            self._append_log("已退出：" + "、".join(closed))
-        if failed:
-            self._append_log("未能退出：" + "、".join(failed))
+        return self._cleanup_usb_conflicts(elevate_amd=False)
+
+    def _cleanup_usb_conflicts(self, *, elevate_amd: bool) -> bool:
+        self._append_log(
+            "正在停止 Apple Mobile Device 服务并退出占用 USB 的程序"
+            + ("（管理员权限）…" if elevate_amd else "…")
+        )
+        cleanup = terminate_conflicting_usb_processes(elevate_amd=elevate_amd)
+        if cleanup.amd_previous_start_type and self._amd_previous_start_type is None:
+            self._amd_previous_start_type = cleanup.amd_previous_start_type
+        if cleanup.closed:
+            self._append_log("已退出：" + "、".join(cleanup.closed))
+        if cleanup.reason:
+            self._append_log(cleanup.reason)
+
+        amd_still = apple_md_service_blocking()
+        if amd_still or (APPLE_MD_LABEL in cleanup.failed):
+            detail = cleanup.reason or "Apple Mobile Device Service 仍在运行"
+            self._append_log(f"Apple Mobile Device 服务未能停止：{detail}")
+            if cleanup.needs_elevation and not elevate_amd:
+                return self._offer_elevated_amd_stop(detail)
+            QMessageBox.warning(
+                self,
+                "无法停止 Apple 服务",
+                f"{detail}\n\n"
+                "在 Apple Mobile Device Service 仍运行时不能开始擦除，"
+                "否则 DFU 上传很可能失败。\n\n"
+                "请以管理员身份重新运行本程序，或在服务管理中手动停止"
+                "“Apple Mobile Device Service”后再试。",
+            )
+            return False
+
+        other_failed = [name for name in cleanup.failed if name != APPLE_MD_LABEL]
+        if other_failed:
+            self._append_log("未能退出：" + "、".join(other_failed))
             QMessageBox.warning(
                 self,
                 "部分程序未能退出",
-                "下列程序仍在运行，请手动结束后再试：\n\n" + "、".join(failed),
+                "下列程序仍在运行，请手动结束后再试：\n\n" + "、".join(other_failed),
             )
             return False
+
         time.sleep(1.5)
         leftover = conflicting_usb_processes()
         if leftover:
             self._append_log("清理后仍检测到：" + "、".join(leftover))
+            if APPLE_MD_LABEL in leftover:
+                if not elevate_amd:
+                    return self._offer_elevated_amd_stop(
+                        "清理后 Apple Mobile Device Service 仍在运行：需要管理员权限"
+                    )
+                QMessageBox.warning(
+                    self,
+                    "无法停止 Apple 服务",
+                    "Apple Mobile Device Service 仍在运行，已阻止擦除。\n\n"
+                    "请以管理员身份运行后再试。",
+                )
+                return False
             QMessageBox.warning(
                 self,
                 "仍有程序占用 USB",
@@ -645,8 +691,49 @@ class MainWindow(QMainWindow):
                 + "\n\n请手动退出后重试。",
             )
             return False
+
         self._append_log("冲突程序已清理，可以继续。")
         return True
+
+    def _offer_elevated_amd_stop(self, detail: str) -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle("需要管理员权限")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText("无法停止 Apple Mobile Device Service")
+        box.setInformativeText(
+            f"{detail}\n\n"
+            "该服务会抢占 DFU 设备，导致上传失败。\n"
+            "点击“以管理员退出并继续”将弹出 UAC，提权后停止该服务并继续。"
+            "在服务仍运行时不会开始擦除。"
+        )
+        elevate_button = box.addButton(
+            "以管理员退出并继续", QMessageBox.ButtonRole.AcceptRole
+        )
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is not elevate_button:
+            self._append_log("用户取消了管理员提权停止 Apple 服务。")
+            return False
+        return self._cleanup_usb_conflicts(elevate_amd=True)
+
+    def _restore_amd_service_if_needed(self) -> None:
+        previous = self._amd_previous_start_type
+        if not previous:
+            return
+        ok, message = restore_apple_mobile_device_service(previous)
+        if ok:
+            self._append_log(f"已恢复 Apple Mobile Device Service 启动类型为 {previous}。")
+            self._amd_previous_start_type = None
+            return
+        if "需要管理员权限" in message:
+            ok, message = restore_apple_mobile_device_service(previous, elevate=True)
+            if ok:
+                self._append_log(
+                    f"已提权恢复 Apple Mobile Device Service 启动类型为 {previous}。"
+                )
+                self._amd_previous_start_type = None
+                return
+        self._append_log(f"恢复 Apple Mobile Device Service 启动类型失败：{message}")
 
     def _start_erase(self):
         self._busy = True
@@ -679,6 +766,7 @@ class MainWindow(QMainWindow):
     def _finish_ok(self):
         self._busy = False
         self._recovery_waiting = False
+        self._restore_amd_service_if_needed()
         self._detector.pause(False)
         self._detector.refresh()
         self.refresh_button.setEnabled(True)
@@ -695,6 +783,7 @@ class MainWindow(QMainWindow):
     def _finish_failed(self, code: str, message: str):
         self._busy = False
         self._recovery_waiting = False
+        self._restore_amd_service_if_needed()
         self._detector.pause(False)
         self._detector.refresh()
         self.refresh_button.setEnabled(True)
@@ -728,6 +817,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "操作进行中", "请等待当前操作完成后再关闭程序。")
             event.ignore()
             return
+        self._restore_amd_service_if_needed()
         self._detector.stop()
         event.accept()
 
@@ -785,7 +875,7 @@ def run_app() -> int:
     if sys.platform == "win32":
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                "UsbObliter8.Windows11.1.2.5"
+                "UsbObliter8.Windows11.1.2.7"
             )
         except Exception:
             pass

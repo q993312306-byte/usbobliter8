@@ -53,9 +53,10 @@ logger = logging.getLogger(__name__)
 class EraseError(RuntimeError):
     """An expected workflow failure with a stable, user-facing error code."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, upload_offset: int = 0):
         super().__init__(message)
         self.code = code
+        self.upload_offset = upload_offset
 
 
 @dataclass(frozen=True)
@@ -374,8 +375,15 @@ def _prepare_dfu_device(dev) -> None:
         logger.debug("DFU configuration probe: %s", exc)
     try:
         usb.util.claim_interface(dev, 0)
-    except (usb.core.USBError, NotImplementedError, ValueError):
+    except (NotImplementedError, ValueError):
+        # Some backends do not expose claim; continue with configuration alone.
         pass
+    except usb.core.USBError as exc:
+        raise EraseError(
+            "device_busy",
+            "无法独占 DFU 接口。请用「以管理员退出并继续」停止 Apple Mobile Device 服务，"
+            "并退出沙漏验机、爱思助手、iTunes 后重试。",
+        ) from exc
 
 
 def _open_dfu_for_upload():
@@ -392,10 +400,11 @@ def _open_dfu_for_upload():
                 usb.util.dispose_resources(dev)
                 if exc.code == "driver_blocked":
                     raise
+                # device_busy: brief retries (AMD may still be winding down).
             except Exception as exc:
                 last_error = exc
                 usb.util.dispose_resources(dev)
-        time.sleep(0.05 + attempt * 0.05)
+        time.sleep(0.08 + attempt * 0.06)
     if isinstance(last_error, EraseError):
         raise last_error
     raise EraseError("disconnected", "设备已断开连接，请重新进入 PWND DFU。")
@@ -463,18 +472,38 @@ def _validated_pwned_device(expected_ecid: int | None):
     return _open_dfu_for_upload(), ecid, payload
 
 
-def _usb_io_error(exc: Exception) -> EraseError:
+def _usb_io_error(exc: Exception, *, upload_offset: int = 0) -> EraseError:
     errno = getattr(exc, "errno", None)
     if errno == 19:
         return EraseError(
             "disconnected",
             "上传过程中设备断开（Errno 19）。请重新进入 PWND DFU，确认驱动仍为 libusbK，"
             "换一根数据线或另一个 USB 口后重试。",
+            upload_offset=upload_offset,
+        )
+    # Windows WSAETIMEDOUT / POSIX ETIMEDOUT — usually contention or dirty DFU state.
+    if errno in {10060, 110, 116} or "timed out" in str(exc).lower():
+        return EraseError(
+            "usb_io",
+            "USB 传输超时。常见原因：Apple Mobile Device 服务仍在抢占设备，"
+            "或上次上传中途失败后 DFU 状态已损坏。"
+            "请用「以管理员退出并继续」停止该服务，重新进入 PWND DFU 后再试。"
+            f"原始错误：{exc}",
+            upload_offset=upload_offset,
+        )
+    if errno == 5:
+        return EraseError(
+            "usb_io",
+            "USB 输入/输出错误。请确认已停止 Apple Mobile Device 服务，DFU 驱动为 libusbK，"
+            "然后重新进入 PWND DFU 后重试。"
+            f"原始错误：{exc}",
+            upload_offset=upload_offset,
         )
     return EraseError(
         "usb_io",
         "USB 传输失败。请重新进入 PWND DFU，确认 DFU 驱动为 libusbK，"
-        f"并退出沙漏验机、爱思助手、iTunes 后重试。原始错误：{exc}",
+        f"并停止 Apple Mobile Device 服务后重试。原始错误：{exc}",
+        upload_offset=upload_offset,
     )
 
 
@@ -484,7 +513,8 @@ def dfu_upload(dev, payload: bytes, progress: Callable[[int], None] | None = Non
     for offset in range(0, len(payload), DFU_TRANSFER_SIZE):
         chunk = payload[offset : offset + DFU_TRANSFER_SIZE]
         try:
-            sent = dev.ctrl_transfer(DFU_REQUEST_TYPE, DFU_DNLOAD, 0, 0, chunk, 5000)
+            # Slightly longer per-block timeout; contention still fails fast enough.
+            sent = dev.ctrl_transfer(DFU_REQUEST_TYPE, DFU_DNLOAD, 0, 0, chunk, 8000)
         except usb.core.USBError as exc:
             logger.error(
                 "DFU_DNLOAD failed at block %s, offset %s/%s bytes: %s",
@@ -493,7 +523,7 @@ def dfu_upload(dev, payload: bytes, progress: Callable[[int], None] | None = Non
                 len(payload),
                 exc,
             )
-            raise _usb_io_error(exc) from exc
+            raise _usb_io_error(exc, upload_offset=offset) from exc
         if sent != len(chunk):
             logger.error(
                 "DFU_DNLOAD short write at block %s: expected %s, sent %s",
@@ -504,16 +534,17 @@ def dfu_upload(dev, payload: bytes, progress: Callable[[int], None] | None = Non
             raise EraseError(
                 "usb_io",
                 f"DFU 上传不完整：期望 {len(chunk)} 字节，实际发送 {sent} 字节。",
+                upload_offset=offset,
             )
         if progress:
             progress(min(99, int((offset + len(chunk)) * 100 / total)))
         block += 1
     logger.info("DFU_DNLOAD data phase complete (%s blocks); sending zero-length finalize", block)
     try:
-        dev.ctrl_transfer(DFU_REQUEST_TYPE, DFU_DNLOAD, 0, 0, None, 1000)
+        dev.ctrl_transfer(DFU_REQUEST_TYPE, DFU_DNLOAD, 0, 0, None, 2000)
     except usb.core.USBError as exc:
         logger.error("DFU_DNLOAD zero-length finalize failed: %s", exc)
-        raise _usb_io_error(exc) from exc
+        raise _usb_io_error(exc, upload_offset=len(payload)) from exc
     if progress:
         progress(100)
 
@@ -556,7 +587,10 @@ def upload_patched_ibec(
     step(f"正在上传 {payload_path.name}")
 
     last_error: Exception | None = None
-    for attempt in range(3):
+    block0_fails = 0
+    # Never resume mid-image (wValue is always 0). After soft dispose/reopen,
+    # always retransmit from block 0. Abort retries if AMD is still holding USB.
+    for attempt in range(4):
         try:
             dfu_upload(dev, payload, progress)
             step("正在启动修补后的 iBEC")
@@ -565,11 +599,45 @@ def upload_patched_ibec(
         except EraseError as exc:
             last_error = exc
             usb.util.dispose_resources(dev)
-            # Only retry hard upload failures; boot-time disconnect is success.
-            if exc.code != "usb_io" or attempt == 2:
+            if exc.code != "usb_io":
                 raise
-            logger.warning("DFU upload I/O error on attempt %s; reopening device", attempt + 1)
-            time.sleep(0.3)
+            if exc.upload_offset == 0:
+                block0_fails += 1
+            else:
+                block0_fails = 0
+            if block0_fails >= 2:
+                raise EraseError(
+                    "device_busy",
+                    "控制传输在首块反复失败。请确认已用管理员权限停止 "
+                    "Apple Mobile Device 服务，重新进入 PWND DFU 后再试。",
+                    upload_offset=exc.upload_offset,
+                ) from exc
+            if attempt == 3:
+                raise
+            if sys.platform == "win32":
+                try:
+                    from .windows_driver import apple_md_service_blocking
+                except Exception:
+                    apple_md_service_blocking = None  # type: ignore[assignment]
+                if apple_md_service_blocking and apple_md_service_blocking():
+                    raise EraseError(
+                        "device_busy",
+                        "Apple Mobile Device 服务仍在占用 USB，已停止重试。"
+                        "请用「以管理员退出并继续」停止该服务后，重新进入 PWND DFU。",
+                        upload_offset=exc.upload_offset,
+                    ) from exc
+            # Longer settle after mid-stream or timeout; short settle for early fail.
+            delay = 1.5 if exc.upload_offset > 0 else 0.6
+            if "超时" in str(exc) or "timed out" in str(exc).lower():
+                delay = 1.5 + attempt * 1.0
+            logger.warning(
+                "DFU upload I/O on attempt %s at offset %s; settle %.1fs then full retransmit",
+                attempt + 1,
+                exc.upload_offset,
+                delay,
+            )
+            step("上传中断，正在重新打开设备并完整重传…")
+            time.sleep(delay)
             try:
                 dev = _open_dfu_for_upload()
             except EraseError:

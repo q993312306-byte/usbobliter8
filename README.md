@@ -44,7 +44,7 @@ python -m venv .venv
 
 构建脚本会运行测试、生成 `dist/UsbObliter8/` 目录版程序，并创建：
 
-- `release/UsbObliter8-1.2.5-Windows-x64-Portable.zip`
+- `release/UsbObliter8-1.2.7-Windows-x64-Portable.zip`
 - `release/SHA256SUMS.txt`
 - 若安装了 Inno Setup 6，还会生成 Windows 安装程序
 

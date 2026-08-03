@@ -69,7 +69,7 @@ if (-not (Test-Path -LiteralPath $releaseDir)) {
     New-Item -ItemType Directory -Path $releaseDir | Out-Null
 }
 
-$portableZip = Join-Path $releaseDir 'UsbObliter8-1.2.5-Windows-x64-Portable.zip'
+$portableZip = Join-Path $releaseDir 'UsbObliter8-1.2.7-Windows-x64-Portable.zip'
 Compress-Archive -Path (Join-Path $distDir '*') -DestinationPath $portableZip -CompressionLevel Optimal -Force
 
 $isccCandidates = @(

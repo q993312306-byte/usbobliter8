@@ -106,3 +106,114 @@ def test_usb_io_error_is_actionable():
     err = core._usb_io_error(OSError(5, "Input/Output Error"))
     assert err.code == "usb_io"
     assert "libusbK" in str(err)
+
+
+def test_usb_io_timeout_mentions_amd_service():
+    err = core._usb_io_error(OSError(10060, "Operation timed out"), upload_offset=0)
+    assert err.code == "usb_io"
+    assert err.upload_offset == 0
+    assert "超时" in str(err)
+    assert "Apple Mobile Device" in str(err)
+
+
+def test_upload_patched_ibec_full_retransmit_after_midstream_failure():
+    payload = b"\x00" * (core.DFU_TRANSFER_SIZE * 3)
+    fake_dev = object()
+    payload_path = MagicMock()
+    payload_path.name = "iBEC.n841.RELEASE.patched"
+    payload_path.read_bytes.return_value = payload
+    calls = {"n": 0}
+
+    def flaky_upload(dev, data, progress=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise core.EraseError(
+                "usb_io",
+                "mid",
+                upload_offset=core.DFU_TRANSFER_SIZE * 2,
+            )
+        if progress:
+            progress(100)
+
+    with (
+        patch.object(
+            core,
+            "_validated_pwned_device",
+            return_value=(fake_dev, 0x1949A93EBA002E, payload_path),
+        ),
+        patch.object(core, "dfu_upload", side_effect=flaky_upload),
+        patch.object(core, "_open_dfu_for_upload", return_value=fake_dev) as reopen,
+        patch.object(core, "dfu_boot"),
+        patch.object(core.usb.util, "dispose_resources"),
+        patch.object(core.time, "sleep"),
+        patch(
+            "usbobliter8.windows_driver.apple_md_service_blocking",
+            return_value=False,
+        ),
+    ):
+        ecid = core.upload_patched_ibec(None, lambda _s: None, lambda _p: None)
+    assert ecid == 0x1949A93EBA002E
+    assert calls["n"] == 2
+    reopen.assert_called_once()
+
+
+def test_upload_aborts_retry_when_amd_still_blocking():
+    payload = b"\x00" * core.DFU_TRANSFER_SIZE
+    fake_dev = object()
+    payload_path = MagicMock()
+    payload_path.name = "iBEC.n841.RELEASE.patched"
+    payload_path.read_bytes.return_value = payload
+
+    with (
+        patch.object(
+            core,
+            "_validated_pwned_device",
+            return_value=(fake_dev, 1, payload_path),
+        ),
+        patch.object(
+            core,
+            "dfu_upload",
+            side_effect=core.EraseError("usb_io", "io", upload_offset=0),
+        ),
+        patch.object(core, "_open_dfu_for_upload") as reopen,
+        patch.object(core.usb.util, "dispose_resources"),
+        patch.object(core.time, "sleep"),
+        patch(
+            "usbobliter8.windows_driver.apple_md_service_blocking",
+            return_value=True,
+        ),
+    ):
+        with pytest.raises(core.EraseError, match="仍在占用"):
+            core.upload_patched_ibec(None, lambda _s: None, lambda _p: None)
+    reopen.assert_not_called()
+
+
+def test_upload_patched_ibec_retries_only_when_first_block_fails():
+    payload = b"\x00" * core.DFU_TRANSFER_SIZE
+    fake_dev = object()
+    payload_path = MagicMock()
+    payload_path.name = "iBEC.n841.RELEASE.patched"
+    payload_path.read_bytes.return_value = payload
+    calls = {"n": 0}
+
+    def flaky_upload(dev, data, progress=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise core.EraseError("usb_io", "first", upload_offset=0)
+        if progress:
+            progress(100)
+
+    with (
+        patch.object(
+            core,
+            "_validated_pwned_device",
+            return_value=(fake_dev, 1, payload_path),
+        ),
+        patch.object(core, "dfu_upload", side_effect=flaky_upload),
+        patch.object(core, "_open_dfu_for_upload", return_value=fake_dev),
+        patch.object(core, "dfu_boot"),
+        patch.object(core.usb.util, "dispose_resources"),
+    ):
+        ecid = core.upload_patched_ibec(None, lambda _s: None, lambda _p: None)
+    assert ecid == 1
+    assert calls["n"] == 2

@@ -112,7 +112,7 @@ class _SHELLEXECUTEINFO(ctypes.Structure):
     ]
 
 
-def _run_elevated(exe: Path, parameters: str, *, timeout: float = 180.0) -> tuple[int, str]:
+def run_elevated(exe: Path, parameters: str, *, timeout: float = 180.0) -> tuple[int, str]:
     """Launch an executable with UAC elevation and wait for it to finish."""
     SEE_MASK_NOCLOSEPROCESS = 0x00000040
     SW_SHOWNORMAL = 1
@@ -179,7 +179,7 @@ def install_libusbk_driver(
     )
     logger.info("Running elevated driver installer: %s %s", exe, parameters)
 
-    code, detail = _run_elevated(exe, parameters, timeout=timeout)
+    code, detail = run_elevated(exe, parameters, timeout=timeout)
     logger.info("wdi-simple elevated exit=%s detail=%s", code, detail)
     signed = _signed_exit_code(code)
     if signed == 0:

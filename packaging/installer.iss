@@ -1,5 +1,5 @@
 #define MyAppName "UsbObliter8"
-#define MyAppVersion "1.2.5"
+#define MyAppVersion "1.2.7"
 #define MyAppPublisher "UsbObliter8 Community"
 #define MyAppExeName "UsbObliter8.exe"
 
@@ -13,7 +13,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE
 OutputDir=..\release
-OutputBaseFilename=UsbObliter8-1.2.5-Windows-x64-Setup
+OutputBaseFilename=UsbObliter8-1.2.7-Windows-x64-Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
