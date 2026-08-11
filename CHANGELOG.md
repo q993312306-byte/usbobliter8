@@ -12,6 +12,7 @@
 - `--self-test` 在冻结包中校验 Zadig / wdi-simple；CI 增加产物内容检查
 - 统一版本号到 `1.2.8`；补充第三方与载荷来源说明
 - 接入 Authenticode 签名流水线：SignPath Foundation（免费 OSS）+ 可选 PFX；见 `docs/CODE_SIGNING.md`
+- Helper 风格界面：DFU 示意图 + 信息面板 + 硬件示意 + 状态条 + 分行操作按钮（仍为擦除工具，不含激活绕过）
 
 ## 1.2.7
 
