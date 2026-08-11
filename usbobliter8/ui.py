@@ -1,4 +1,4 @@
-"""Windows 11-oriented Qt interface."""
+"""Windows 11-oriented Qt interface — Helper-style compact layout."""
 
 from __future__ import annotations
 
@@ -11,14 +11,24 @@ import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFont,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -27,6 +37,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -37,6 +48,7 @@ from .core import (
     DeviceSnapshot,
     EraseError,
     probe_dfu_device,
+    serial_field,
     snapshot_from_pnp_instance_id,
     upload_patched_ibec,
     wait_for_recovery_and_erase,
@@ -56,15 +68,19 @@ from .windows_driver import (
 PROJECT_URL = "https://github.com/overcast302/usbobliter8"
 ZADIG_URL = "https://zadig.akeo.ie/"
 
-GREEN = "#2E9B63"
+GREEN = "#1B8F4A"
 RED = "#D14B4B"
-AMBER = "#D18A24"
-BLUE = "#3B82F6"
-INK = "#172033"
-MUTED = "#667085"
+AMBER = "#C47A12"
+BLUE = "#2F6FED"
+INK = "#1C1C1E"
+MUTED = "#6B7280"
 SURFACE = "#FFFFFF"
-CANVAS = "#F5F7FA"
-BORDER = "#E4E8EF"
+PANEL = "#F2F3F5"
+CANVAS = "#E8EAED"
+BORDER = "#D4D7DE"
+STATUS_BG = "#ECEEF2"
+BTN = "#F7F8FA"
+BTN_BORDER = "#C9CDD6"
 
 
 def _log_directory() -> Path:
@@ -98,6 +114,108 @@ def _app_icon() -> QIcon:
     painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "8")
     painter.end()
     return QIcon(pixmap)
+
+
+def _dfu_phone_pixmap(width: int = 150, height: int = 240) -> QPixmap:
+    """Black phone silhouette with red DFU badge and cable cue."""
+    pixmap = QPixmap(width, height)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    body = QRectF(width * 0.22, height * 0.06, width * 0.56, height * 0.78)
+    p.setBrush(QColor("#111111"))
+    p.setPen(QPen(QColor("#000000"), 1.5))
+    p.drawRoundedRect(body, 18, 18)
+
+    screen = body.adjusted(8, 22, -8, -18)
+    p.setBrush(QColor("#1A1A1A"))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(screen, 8, 8)
+
+    # Red DFU badge
+    badge = QRectF(body.left() + 14, body.top() + 10, body.width() - 28, 22)
+    p.setBrush(QColor(RED))
+    p.drawRoundedRect(badge, 4, 4)
+    p.setPen(QColor("white"))
+    font = QFont("Segoe UI", 10, QFont.Weight.Bold)
+    p.setFont(font)
+    p.drawText(badge, Qt.AlignmentFlag.AlignCenter, "DFU")
+
+    # Lightning cable
+    port_x = body.center().x()
+    port_y = body.bottom() - 4
+    p.setPen(QPen(QColor("#DDDDDD"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(int(port_x), int(port_y), int(port_x), int(height - 10))
+    p.setBrush(QColor("#F0F0F0"))
+    p.setPen(QPen(QColor("#BBBBBB"), 1))
+    p.drawRoundedRect(QRectF(port_x - 10, height - 16, 20, 10), 2, 2)
+
+    p.end()
+    return pixmap
+
+
+def _board_pixmap(width: int = 170, height: int = 240) -> QPixmap:
+    """Stylized blue development-board illustration (UsbObliter8 branding)."""
+    pixmap = QPixmap(width, height)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    margin_x, margin_y = 10, 18
+    board = QRectF(margin_x, margin_y, width - 2 * margin_x, height - 2 * margin_y)
+    grad = QLinearGradient(board.topLeft(), board.bottomRight())
+    grad.setColorAt(0.0, QColor("#3A7BEA"))
+    grad.setColorAt(1.0, QColor("#1F4FB8"))
+    p.setBrush(grad)
+    p.setPen(QPen(QColor("#163A8A"), 1.5))
+    p.drawRoundedRect(board, 10, 10)
+
+    # Mounting holes
+    p.setBrush(QColor("#0E2A66"))
+    p.setPen(Qt.PenStyle.NoPen)
+    for cx, cy in (
+        (board.left() + 12, board.top() + 12),
+        (board.right() - 12, board.top() + 12),
+        (board.left() + 12, board.bottom() - 12),
+        (board.right() - 12, board.bottom() - 12),
+    ):
+        p.drawEllipse(QRectF(cx - 4, cy - 4, 8, 8))
+
+    # MCU
+    chip = QRectF(board.center().x() - 28, board.center().y() - 34, 56, 56)
+    p.setBrush(QColor("#111827"))
+    p.drawRoundedRect(chip, 4, 4)
+    p.setPen(QColor("#9CA3AF"))
+    tiny = QFont("Segoe UI", 7, QFont.Weight.Bold)
+    p.setFont(tiny)
+    p.drawText(chip, Qt.AlignmentFlag.AlignCenter, "USB\n8")
+
+    # Header pins
+    p.setBrush(QColor("#0B1220"))
+    p.setPen(Qt.PenStyle.NoPen)
+    for i in range(8):
+        y = board.top() + 36 + i * 16
+        p.drawRect(QRectF(board.left() + 18, y, 10, 8))
+        p.drawRect(QRectF(board.right() - 28, y, 10, 8))
+
+    # USB connector
+    usb = QRectF(board.center().x() - 18, board.bottom() - 22, 36, 12)
+    p.setBrush(QColor("#D1D5DB"))
+    p.drawRoundedRect(usb, 2, 2)
+
+    # Brand strip
+    p.setPen(QColor("#E0EAFF"))
+    label_font = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
+    p.setFont(label_font)
+    p.drawText(
+        QRectF(board.left(), board.bottom() - 40, board.width(), 16),
+        Qt.AlignmentFlag.AlignCenter,
+        "UsbObliter8",
+    )
+
+    p.end()
+    return pixmap
 
 
 class Detector(QObject):
@@ -230,149 +348,149 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._recovery_waiting = False
         self._amd_previous_start_type: str | None = None
+        self._info_values: dict[str, QLabel] = {}
         self._build_ui()
         self._detector = Detector()
         self._detector.detected.connect(self._on_detected)
 
     def _build_ui(self):
-        self.setWindowTitle(f"UsbObliter8 {__version__} · Windows 11")
-        self.setMinimumSize(720, 620)
-        self.resize(760, 680)
+        self.setWindowTitle(f"UsbObliter8 V{__version__}")
+        self.setMinimumSize(640, 560)
+        self.resize(680, 600)
 
         central = QWidget()
         central.setObjectName("canvas")
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(32, 28, 32, 26)
-        root.setSpacing(16)
+        root.setContentsMargins(18, 16, 18, 12)
+        root.setSpacing(10)
 
-        heading = QHBoxLayout()
-        title_box = QVBoxLayout()
-        title_box.setSpacing(2)
-        title = QLabel("UsbObliter8")
-        title.setObjectName("title")
-        subtitle = QLabel("A12 / A13 设备安全擦除 · Windows 11 版")
-        subtitle.setObjectName("subtitle")
-        title_box.addWidget(title)
-        title_box.addWidget(subtitle)
-        heading.addLayout(title_box)
-        heading.addStretch()
-        version = QLabel(f"v{__version__}")
-        version.setObjectName("badge")
-        heading.addWidget(version, alignment=Qt.AlignmentFlag.AlignTop)
-        root.addLayout(heading)
+        # Top hero: DFU phone | info panel | board
+        hero = QFrame()
+        hero.setObjectName("hero")
+        hero_layout = QHBoxLayout(hero)
+        hero_layout.setContentsMargins(16, 14, 16, 14)
+        hero_layout.setSpacing(14)
 
-        device_card, device_layout = self._card()
-        device_top = QHBoxLayout()
-        self.state_dot = QLabel("●")
-        self.state_dot.setObjectName("stateDot")
-        self.device_name = QLabel("等待连接设备")
-        self.device_name.setObjectName("deviceName")
-        self.state_badge = QLabel("未连接")
-        self.state_badge.setObjectName("stateBadge")
-        device_top.addWidget(self.state_dot)
-        device_top.addWidget(self.device_name)
-        device_top.addStretch()
-        device_top.addWidget(self.state_badge)
-        device_layout.addLayout(device_top)
-        self.device_detail = QLabel("请先使用 usbliter8 兼容硬件使设备进入 PWND DFU。")
-        self.device_detail.setObjectName("cardDetail")
-        self.device_detail.setWordWrap(True)
-        device_layout.addWidget(self.device_detail)
-        self.ids_label = QLabel("CPID —   ·   BDID —   ·   ECID —")
-        self.ids_label.setObjectName("mono")
-        self.ids_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        device_layout.addWidget(self.ids_label)
-        root.addWidget(device_card)
+        phone = QLabel()
+        phone.setPixmap(_dfu_phone_pixmap())
+        phone.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        phone.setFixedWidth(150)
+        hero_layout.addWidget(phone)
 
-        driver_card, driver_layout = self._card()
-        driver_header = QHBoxLayout()
-        driver_title = QLabel("Windows USB 驱动")
-        driver_title.setObjectName("sectionTitle")
-        self.driver_badge = QLabel("等待设备")
-        self.driver_badge.setObjectName("stateBadge")
-        driver_header.addWidget(driver_title)
-        driver_header.addStretch()
-        driver_header.addWidget(self.driver_badge)
-        driver_layout.addLayout(driver_header)
-        self.driver_detail = QLabel(
-            "连接 DFU 设备后，程序会检查当前驱动。推荐使用 libusbK。"
-        )
-        self.driver_detail.setObjectName("cardDetail")
-        self.driver_detail.setWordWrap(True)
-        driver_layout.addWidget(self.driver_detail)
-        root.addWidget(driver_card)
+        info_panel = QFrame()
+        info_panel.setObjectName("infoPanel")
+        info_grid = QGridLayout(info_panel)
+        info_grid.setContentsMargins(14, 10, 14, 10)
+        info_grid.setHorizontalSpacing(10)
+        info_grid.setVerticalSpacing(7)
+        fields = [
+            ("model", "型号"),
+            ("ecid", "ECID"),
+            ("mode", "模式"),
+            ("serial", "序列号"),
+            ("hardware", "硬件"),
+            ("chip", "唯一芯片ID"),
+            ("board", "主板代号"),
+            ("pwned", "PWNED"),
+        ]
+        for row, (key, title) in enumerate(fields):
+            name = QLabel(f"{title}:")
+            name.setObjectName("infoKey")
+            value = QLabel("—")
+            value.setObjectName("infoValue")
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            value.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            info_grid.addWidget(name, row, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            info_grid.addWidget(value, row, 1)
+            self._info_values[key] = value
+        hero_layout.addWidget(info_panel, stretch=1)
 
-        action_card, action_layout = self._card()
-        action_header = QHBoxLayout()
-        action_title = QLabel("操作")
-        action_title.setObjectName("sectionTitle")
+        board = QLabel()
+        board.setPixmap(_board_pixmap())
+        board.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        board.setFixedWidth(170)
+        hero_layout.addWidget(board)
+        root.addWidget(hero)
+
+        # Status bar
+        status = QFrame()
+        status.setObjectName("statusBar")
+        status_layout = QHBoxLayout(status)
+        status_layout.setContentsMargins(14, 8, 14, 8)
+        self.status_left = QLabel("等待连接设备")
+        self.status_left.setObjectName("statusText")
+        self.status_right = QLabel("驱动 —")
+        self.status_right.setObjectName("statusText")
+        status_layout.addWidget(self.status_left)
+        status_layout.addStretch()
+        status_layout.addWidget(self.status_right)
+        root.addWidget(status)
+
         self.step_label = QLabel("就绪")
-        self.step_label.setObjectName("cardDetail")
-        action_header.addWidget(action_title)
-        action_header.addStretch()
-        action_header.addWidget(self.step_label)
-        action_layout.addLayout(action_header)
+        self.step_label.setObjectName("stepLabel")
+        self.step_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(self.step_label)
+
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
-        action_layout.addWidget(self.progress)
+        self.progress.setFixedHeight(6)
+        root.addWidget(self.progress)
 
-        buttons = QHBoxLayout()
-        self.driver_button = QPushButton("驱动帮助")
-        self.driver_button.clicked.connect(self._show_driver_help)
-        self.refresh_button = QPushButton("重新检测")
+        # Action buttons — Helper-style rows
+        row1 = QHBoxLayout()
+        row1.setSpacing(10)
+        self.refresh_button = QPushButton("重新检测设备")
+        self.refresh_button.setObjectName("actionButton")
         self.refresh_button.clicked.connect(self._refresh)
-        self.erase_button = QPushButton("擦除设备")
-        self.erase_button.setObjectName("primaryButton")
+        self.driver_button = QPushButton("驱动帮助 / 修复")
+        self.driver_button.setObjectName("actionButton")
+        self.driver_button.clicked.connect(self._show_driver_help)
+        row1.addWidget(self.refresh_button)
+        row1.addWidget(self.driver_button)
+        root.addLayout(row1)
+
+        self.erase_button = QPushButton("擦除设备 A12/A13")
+        self.erase_button.setObjectName("primaryAction")
         self.erase_button.setEnabled(False)
         self.erase_button.clicked.connect(self._confirm_and_start)
-        buttons.addWidget(self.driver_button)
-        buttons.addWidget(self.refresh_button)
-        buttons.addStretch()
-        buttons.addWidget(self.erase_button)
-        action_layout.addLayout(buttons)
-        root.addWidget(action_card)
+        root.addWidget(self.erase_button)
+
+        self.open_log_button = QPushButton("打开诊断日志")
+        self.open_log_button.setObjectName("actionButton")
+        self.open_log_button.clicked.connect(self._open_log)
+        root.addWidget(self.open_log_button)
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(200)
+        self.log_view.setMaximumBlockCount(120)
         self.log_view.setPlaceholderText("运行状态会显示在这里")
-        self.log_view.setFixedHeight(94)
+        self.log_view.setFixedHeight(72)
+        self.log_view.setObjectName("compactLog")
+        self.log_view.setStyleSheet(
+            "QPlainTextEdit#compactLog {"
+            "background:#1F2430; color:#D1D5DB; border:1px solid #2A3140;"
+            "border-radius:6px; padding:8px;"
+            'font-family:"Cascadia Mono","Consolas"; font-size:8.5pt;}'
+        )
         root.addWidget(self.log_view)
 
-        footer = QHBoxLayout()
-        disclaimer = QLabel("仅用于本人所有或已获授权设备；不会绕过激活锁。")
-        disclaimer.setObjectName("footer")
-        footer.addWidget(disclaimer)
-        footer.addStretch()
-        log_button = QPushButton("打开日志")
-        log_button.setObjectName("linkButton")
-        log_button.clicked.connect(self._open_log)
-        footer.addWidget(log_button)
-        root.addLayout(footer)
+        footer = QLabel("仅用于本人所有或已获授权设备 · 不会绕过激活锁 · UsbObliter8 Community")
+        footer.setObjectName("footer")
+        footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(footer)
 
         self._append_log("程序已启动，正在检测设备。")
 
-    @staticmethod
-    def _card():
-        frame = QFrame()
-        frame.setObjectName("card")
-        layout = QVBoxLayout(frame)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(10)
-        return frame, layout
+    def _set_info(self, key: str, value: str):
+        label = self._info_values.get(key)
+        if label is not None:
+            label.setText(value or "—")
 
     def _append_log(self, message: str):
         self.log_view.appendPlainText(f"[{time.strftime('%H:%M:%S')}] {message}")
-
-    def _set_badge(self, label: QLabel, text: str, color: str):
-        label.setText(text)
-        label.setStyleSheet(
-            f"background:{color}18; color:{color}; border:1px solid {color}42;"
-            "border-radius:10px; padding:3px 9px; font-weight:600;"
-        )
 
     def _on_detected(self, snapshot: DeviceSnapshot, drivers: list[DriverInfo]):
         self.drivers = drivers
@@ -400,71 +518,56 @@ class MainWindow(QMainWindow):
 
     def _render_snapshot(self):
         s = self.snapshot
-        self.state_dot.setStyleSheet(f"color:{MUTED}; font-size:18px;")
-        if s.state == "no_device":
-            self.device_name.setText("等待连接设备")
-            self.device_detail.setText("请将受支持设备置于 PWND DFU，然后连接到电脑。")
-            self._set_badge(self.state_badge, "未连接", MUTED)
-        elif s.state == "no_backend":
-            self.device_name.setText("libusb 加载失败")
-            self.device_detail.setText(s.detail)
-            self._set_badge(self.state_badge, "程序不完整", RED)
-        elif s.state == "driver_blocked":
-            self.device_name.setText("检测到 Apple DFU 设备")
-            self.device_detail.setText(s.detail)
-            self._set_badge(self.state_badge, "驱动不可用", AMBER)
-            self.state_dot.setStyleSheet(f"color:{AMBER}; font-size:18px;")
-        else:
-            self.device_name.setText(s.name)
-            self.device_detail.setText(s.detail or "设备识别正常，可以执行已授权的完整擦除。")
-            if s.state == "ready":
-                self._set_badge(self.state_badge, "PWND DFU", GREEN)
-                self.state_dot.setStyleSheet(f"color:{GREEN}; font-size:18px;")
-            elif s.state == "not_pwned":
-                self._set_badge(self.state_badge, "普通 DFU", AMBER)
-                self.state_dot.setStyleSheet(f"color:{AMBER}; font-size:18px;")
-            else:
-                self._set_badge(self.state_badge, "不支持", RED)
-                self.state_dot.setStyleSheet(f"color:{RED}; font-size:18px;")
+        srnm = serial_field(s.serial, "SRNM") if s.serial else None
 
-        self.ids_label.setText(
-            f"CPID {s.cpid or '—'}   ·   BDID {s.bdid or '—'}   ·   ECID {s.ecid_display}"
-        )
+        if s.state == "no_device":
+            for key in self._info_values:
+                self._set_info(key, "—")
+            self.status_left.setText("等待连接设备")
+        elif s.state == "no_backend":
+            self._set_info("model", "libusb 加载失败")
+            self.status_left.setText(s.detail or "程序不完整")
+        else:
+            self._set_info("model", s.name or "Apple DFU 设备")
+            self._set_info("ecid", s.ecid_display)
+            mode = {
+                "ready": "PWND DFU",
+                "not_pwned": "普通 DFU",
+                "driver_blocked": "DFU（驱动异常）",
+                "unsupported": "不支持",
+            }.get(s.state, s.state)
+            self._set_info("mode", mode)
+            self._set_info("serial", srnm or "—")
+            self._set_info("hardware", f"CPID {s.cpid}" if s.cpid else "—")
+            self._set_info("chip", s.ecid_display)
+            self._set_info("board", s.codename or (f"BDID {s.bdid}" if s.bdid else "—"))
+            self._set_info("pwned", "YES" if s.pwned else "NO")
+            if s.state == "ready":
+                self.status_left.setText("连接成功 · PWND DFU")
+            elif s.state == "not_pwned":
+                self.status_left.setText("已连接 DFU，但未 PWNED")
+            elif s.state == "driver_blocked":
+                self.status_left.setText("已检测到设备，驱动不可用")
+            else:
+                self.status_left.setText(s.detail or "设备不受支持")
+
         driver_ok = any(d.product_id == "1227" and d.recommended for d in self.drivers)
-        # PnP can identify the phone even when WinUSB cannot be opened; require libusbK.
         self.erase_button.setEnabled(s.can_erase and driver_ok and not self._busy)
         if s.can_erase and not driver_ok and not self._busy:
-            self.device_detail.setText(
-                "设备已识别，但 DFU 驱动还不是 libusbK。请先点“驱动帮助”用 Zadig 替换驱动。"
-            )
+            self.status_left.setText("设备已识别，请先修复为 libusbK 驱动")
 
     def _render_drivers(self):
         if not self.drivers:
-            self._set_badge(self.driver_badge, "等待设备", MUTED)
-            self.driver_detail.setText(
-                "未发现已连接的 Apple DFU/恢复模式设备。推荐驱动：libusbK。"
-            )
+            self.status_right.setText("驱动 —")
             return
         driver = preferred_driver(self.drivers, recovery_waiting=self._recovery_waiting)
         assert driver is not None
-        pid_label = f"PID {driver.product_id}" if driver.product_id else "Apple USB"
+        pid = driver.product_id or "????"
         if driver.recommended:
-            self._set_badge(self.driver_badge, "libusbK 正常", GREEN)
-            self.driver_detail.setText(
-                f"{pid_label} · {driver.name} · 服务：{driver.service}"
-            )
-        elif driver.libusb_compatible:
-            self._set_badge(self.driver_badge, "需换 libusbK", AMBER)
-            self.driver_detail.setText(
-                f"{pid_label} 当前是 {driver.service}。"
-                "本机上 WinUSB 无法打开设备，请用 Zadig 换成 libusbK。"
-            )
+            self.status_right.setText(f"PID {pid} · libusbK")
         else:
-            self._set_badge(self.driver_badge, "需要 libusbK", AMBER)
-            service = driver.service or "未知/Apple 原生驱动"
-            self.driver_detail.setText(
-                f"{pid_label} 当前服务：{service}。请通过 Zadig 将当前这个设备切换为 libusbK。"
-            )
+            service = driver.service or "未知驱动"
+            self.status_right.setText(f"PID {pid} · {service}")
 
     def _refresh(self):
         self._append_log("正在重新检测 USB 和驱动。")
@@ -487,16 +590,12 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(100, _poll)
                 return
             kind, payload = result_holder[0] if result_holder else ("err", (False, "未知错误"))
-            if kind == "ok":
-                done(*payload)
-            else:
-                done(*payload)
+            done(*payload)
 
         thread.start()
         QTimer.singleShot(100, _poll)
 
     def _driver_needing_fix(self) -> DriverInfo | None:
-        """Return the DFU/Recovery device that should get a one-click libusbK install."""
         candidates: list[DriverInfo] = []
         if self._recovery_waiting:
             candidates.extend(
@@ -645,7 +744,6 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             self._append_log("用户取消了擦除。")
             return
-        # Re-check right before starting; some apps respawn quickly.
         if not self._ensure_no_usb_conflicts():
             return
         self._start_erase()
@@ -796,6 +894,7 @@ class MainWindow(QMainWindow):
         self.refresh_button.setEnabled(False)
         self.progress.setValue(0)
         self.step_label.setText("正在准备")
+        self.status_left.setText("正在擦除…")
         self._detector.pause(True)
         self._append_log(f"已确认擦除 {self.snapshot.name}（ECID {self.snapshot.ecid_display}）。")
         self._worker = EraseWorker(self.snapshot.ecid)
@@ -808,6 +907,7 @@ class MainWindow(QMainWindow):
 
     def _on_step(self, text: str):
         self.step_label.setText(text)
+        self.status_left.setText(text)
         self._append_log(text)
 
     def _on_recovery_wait(self):
@@ -826,6 +926,7 @@ class MainWindow(QMainWindow):
         self.refresh_button.setEnabled(True)
         self.progress.setValue(100)
         self.step_label.setText("擦除命令已发送")
+        self.status_left.setText("操作完成")
         self._append_log("完成：设备已重启并开始执行系统内置擦除。")
         QMessageBox.information(
             self,
@@ -843,6 +944,7 @@ class MainWindow(QMainWindow):
         self.refresh_button.setEnabled(True)
         self.progress.setValue(0)
         self.step_label.setText("操作失败")
+        self.status_left.setText("操作失败")
         self._append_log(f"失败 [{code}]：{message}")
         self._render_snapshot()
         if code == "driver_blocked":
@@ -878,49 +980,133 @@ class MainWindow(QMainWindow):
 
 STYLESHEET = f"""
 QWidget {{
-    font-family: "Segoe UI", "Microsoft YaHei UI";
+    font-family: "Microsoft YaHei UI", "Segoe UI";
     font-size: 10pt;
     color: {INK};
 }}
-QWidget#canvas {{ background: {CANVAS}; }}
-QLabel#title {{ font-size: 24pt; font-weight: 700; color: {INK}; }}
-QLabel#subtitle, QLabel#cardDetail, QLabel#footer {{ color: {MUTED}; }}
-QLabel#footer {{ font-size: 9pt; }}
-QLabel#badge {{
-    color: {BLUE}; background: #EAF2FF; border: 1px solid #CFE0FF;
-    border-radius: 11px; padding: 4px 10px; font-weight: 600;
+QWidget#canvas {{
+    background: {CANVAS};
 }}
-QFrame#card {{
-    background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 14px;
+QFrame#hero {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
 }}
-QLabel#deviceName {{ font-size: 15pt; font-weight: 650; }}
-QLabel#sectionTitle {{ font-size: 12pt; font-weight: 650; }}
-QLabel#mono {{
-    color: {MUTED}; font-family: "Cascadia Mono", "Consolas"; font-size: 9pt;
+QFrame#infoPanel {{
+    background: {PANEL};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
 }}
-QLabel#dialogTitle {{ font-size: 15pt; font-weight: 700; color: {RED}; }}
-QPushButton {{
-    min-height: 34px; padding: 0 15px; border-radius: 8px;
-    border: 1px solid #D6DBE5; background: white; font-weight: 550;
+QLabel#infoKey {{
+    color: {MUTED};
+    font-weight: 600;
+    min-width: 84px;
 }}
-QPushButton:hover {{ background: #F3F6FA; border-color: #BCC5D3; }}
-QPushButton:disabled {{ color: #A6ADBA; background: #EFF1F5; border-color: #E1E4EA; }}
-QPushButton#primaryButton {{ color: white; background: {BLUE}; border-color: {BLUE}; min-width: 120px; }}
-QPushButton#primaryButton:hover {{ background: #256FDB; }}
-QPushButton#dangerButton {{ color: white; background: {RED}; border-color: {RED}; }}
-QPushButton#warningButton {{ color: white; background: {AMBER}; border-color: {AMBER}; }}
-QPushButton#linkButton {{ border: none; background: transparent; color: {BLUE}; padding: 0 5px; }}
+QLabel#infoValue {{
+    color: {INK};
+    font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI";
+    font-size: 9.5pt;
+    padding: 2px 4px;
+    background: transparent;
+}}
+QFrame#statusBar {{
+    background: {STATUS_BG};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+}}
+QLabel#statusText {{
+    color: {INK};
+    font-weight: 600;
+}}
+QLabel#stepLabel {{
+    color: {MUTED};
+    font-size: 9.5pt;
+}}
+QLabel#footer {{
+    color: {MUTED};
+    font-size: 8.5pt;
+    padding-top: 2px;
+}}
+QLabel#dialogTitle {{
+    font-size: 15pt;
+    font-weight: 700;
+    color: {RED};
+}}
+QPushButton#actionButton {{
+    min-height: 40px;
+    border-radius: 6px;
+    border: 1px solid {BTN_BORDER};
+    background: {BTN};
+    font-weight: 600;
+}}
+QPushButton#actionButton:hover {{
+    background: #EEF1F6;
+    border-color: #B8BEC9;
+}}
+QPushButton#actionButton:disabled {{
+    color: #A0A7B4;
+    background: #F0F1F4;
+}}
+QPushButton#primaryAction {{
+    min-height: 44px;
+    border-radius: 6px;
+    border: 1px solid {BLUE};
+    background: {BLUE};
+    color: white;
+    font-size: 11pt;
+    font-weight: 700;
+}}
+QPushButton#primaryAction:hover {{
+    background: #255CCC;
+}}
+QPushButton#primaryAction:disabled {{
+    color: #F5F7FA;
+    background: #9BB6E8;
+    border-color: #9BB6E8;
+}}
+QPushButton#warningButton {{
+    min-height: 40px;
+    border-radius: 6px;
+    border: 1px solid {AMBER};
+    background: {AMBER};
+    color: white;
+    font-weight: 700;
+}}
+QPushButton#dangerButton {{
+    color: white;
+    background: {RED};
+    border-color: {RED};
+    min-height: 34px;
+    border-radius: 6px;
+    font-weight: 650;
+}}
 QLineEdit {{
-    min-height: 34px; padding: 0 10px; border: 1px solid #C9D0DC; border-radius: 8px;
+    min-height: 34px;
+    padding: 0 10px;
+    border: 1px solid #C9D0DC;
+    border-radius: 6px;
+    background: white;
 }}
-QLineEdit:focus {{ border: 2px solid {BLUE}; }}
+QLineEdit:focus {{
+    border: 2px solid {BLUE};
+}}
 QProgressBar {{
-    height: 8px; border: none; border-radius: 4px; background: #E9EDF3;
+    border: none;
+    border-radius: 3px;
+    background: #D8DCE4;
 }}
-QProgressBar::chunk {{ background: {BLUE}; border-radius: 4px; }}
-QPlainTextEdit {{
-    background: #111827; color: #D1D5DB; border: none; border-radius: 10px;
-    padding: 10px; font-family: "Cascadia Mono", "Consolas"; font-size: 9pt;
+QProgressBar::chunk {{
+    background: {BLUE};
+    border-radius: 3px;
+}}
+QPlainTextEdit#compactLog {{
+    background: #1F2430;
+    color: #D1D5DB;
+    border: 1px solid #2A3140;
+    border-radius: 6px;
+    padding: 8px;
+    font-family: "Cascadia Mono", "Consolas";
+    font-size: 8.5pt;
 }}
 """
 
